@@ -1,7 +1,7 @@
 import React, { useCallback, useState, useEffect } from "react";
-import { View, Text, FlatList, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, TextInput, Modal, Pressable, ScrollView, } from "react-native";
+import { View, Text, FlatList, SectionList, TouchableOpacity, StyleSheet, ActivityIndicator, Alert, TextInput, Modal, Pressable, ScrollView, } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useFocusEffect,useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { colors } from "../../theme/colors";
 import { API_URL } from "../../config/api";
 import { useAuth } from "../../context/AuthContext";
@@ -9,13 +9,14 @@ import { useAuth } from "../../context/AuthContext";
 export default function ProfessorHomeScreen() {
   const navigation = useNavigation();
   const { auth } = useAuth();
-  
+
 
   const [vinculos, setVinculos] = useState([]);
   const [alunos, setAlunos] = useState([]);
   const [frequencia, setFrequencia] = useState([]);
   const [vinculoSelecionado, setVinculoSelecionado] = useState(null);
-  const [faltantes, setFaltantes] = useState(new Set());
+  const [faltasPorAluno, setFaltasPorAluno] = useState({});
+  const [chamadaDetalheOriginal, setChamadaDetalheOriginal] = useState(null);
   const [carregando, setCarregando] = useState(false);
 
   const [tela, setTela] = useState("turmas");
@@ -32,6 +33,7 @@ export default function ProfessorHomeScreen() {
   const [avaliacoes, setAvaliacoes] = useState([]);
   const [avaliacaoDetalhe, setAvaliacaoDetalhe] = useState(null);
   const [notasEdicao, setNotasEdicao] = useState({});
+  const [avaliacaoEditandoId, setAvaliacaoEditandoId] = useState(null);
 
   const [tituloAvaliacao, setTituloAvaliacao] = useState("");
   const [tipoAvaliacao, setTipoAvaliacao] = useState("Prova");
@@ -40,19 +42,19 @@ export default function ProfessorHomeScreen() {
   const [valorMaximoAvaliacao, setValorMaximoAvaliacao] = useState("10");
 
   useEffect(() => {
-  const cancelarInscricao = navigation.addListener("tabPress", () => {
-    setTela("turmas");
-    setVinculoSelecionado(null);
-    setAlunos([]);
-    setFrequencia([]);
-    setFaltantes(new Set());
-    setChamadaDetalhe(null);
-    setEditandoChamada(false);
-    setSeletorDataVisivel(false);
-  });
+    const cancelarInscricao = navigation.addListener("tabPress", () => {
+      setTela("turmas");
+      setVinculoSelecionado(null);
+      setAlunos([]);
+      setFrequencia([]);
+      setFaltasPorAluno({});
+      setChamadaDetalhe(null);
+      setEditandoChamada(false);
+      setSeletorDataVisivel(false);
+    });
 
-  return cancelarInscricao;
-}, [navigation]);
+    return cancelarInscricao;
+  }, [navigation]);
 
   function dataDeHoje() {
     const hoje = new Date();
@@ -141,7 +143,7 @@ export default function ProfessorHomeScreen() {
       setVinculoSelecionado(vinculo);
       setAlunos([]);
       setFrequencia([]);
-      setFaltantes(new Set());
+      setFaltasPorAluno({});
 
       const resposta = await fetch(
         `${API_URL}/alunos/turma/${vinculo.turma_id}`,
@@ -159,7 +161,11 @@ export default function ProfessorHomeScreen() {
         throw new Error(dados.erro || "Não foi possível carregar os alunos.");
       }
 
-      setAlunos(Array.isArray(dados) ? dados : []);
+      const listaAlunos = Array.isArray(dados) ? dados : [];
+      setAlunos(listaAlunos);
+      setFaltasPorAluno(
+        Object.fromEntries(listaAlunos.map((aluno) => [String(aluno.id), 0])),
+      );
     } catch (erro) {
       Alert.alert("Erro", erro.message);
     } finally {
@@ -271,9 +277,29 @@ export default function ProfessorHomeScreen() {
       if (!resposta.ok) {
         throw new Error(dados.erro || "Não foi possível abrir esta chamada.");
       }
+      const quantidadeAulas = Number(dados.chamada?.quantidade_aulas) || 1;
 
-      setChamadaDetalhe(dados);
-      setDataEditada(String(dados.chamada.data_aula).slice(0, 10));
+      const detalheNormalizado = {
+        ...dados,
+        chamada: {
+          ...dados.chamada,
+          quantidade_aulas: quantidadeAulas,
+        },
+        alunos: (dados.alunos || []).map((aluno) => {
+          const faltas =
+            aluno.faltas != null && Number.isFinite(Number(aluno.faltas))
+              ? Number(aluno.faltas)
+              : aluno.presente
+                ? 0
+                : 1;
+
+          return { ...aluno, faltas, presente: faltas === 0 };
+        }),
+      };
+
+      setChamadaDetalhe(detalheNormalizado);
+      setChamadaDetalheOriginal(detalheNormalizado);
+      setDataEditada(String(detalheNormalizado.chamada.data_aula).slice(0, 10));
       setEditandoChamada(false);
       setTela("detalhe");
     } catch (erro) {
@@ -281,20 +307,96 @@ export default function ProfessorHomeScreen() {
     } finally {
       setCarregando(false);
     }
+
+
   }
 
-  function alternarFalta(alunoId) {
-    setFaltantes((atuais) => {
-      const atualizados = new Set(atuais);
+  function aulasDoDia() {
+    return Number(vinculoSelecionado?.aulas_por_dia) || 1;
+  }
 
-      if (atualizados.has(alunoId)) {
-        atualizados.delete(alunoId);
-      } else {
-        atualizados.add(alunoId);
+  function alterarFaltas(alunoId, delta) {
+    const maximo = aulasDoDia();
+
+    setFaltasPorAluno((atuais) => {
+      const atual = Number(atuais[String(alunoId)] ?? 0);
+      const novo = Math.min(maximo, Math.max(0, atual + delta));
+
+      return { ...atuais, [String(alunoId)]: novo };
+    });
+  }
+
+  function alterarFaltasNoHistorico(alunoId, delta) {
+    const maximo = Number(chamadaDetalhe?.chamada?.quantidade_aulas) || 1;
+
+    setChamadaDetalhe((atual) => ({
+      ...atual,
+      alunos: atual.alunos.map((aluno) => {
+        if (Number(aluno.aluno_id) !== Number(alunoId)) return aluno;
+
+        const atualFaltas = Number(aluno.faltas) || 0;
+        const novasFaltas = Math.min(maximo, Math.max(0, atualFaltas + delta));
+
+        return {
+          ...aluno,
+          faltas: novasFaltas,
+          presente: novasFaltas === 0,
+        };
+      }),
+    }));
+  }
+
+  async function salvarAulasPorDia(quantidade) {
+    if (!vinculoSelecionado) return;
+
+    try {
+      const resposta = await fetch(
+        `${API_URL}/professores/vinculos/aulas-por-dia`,
+        {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${auth?.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            turma_id: Number(vinculoSelecionado.turma_id),
+            disciplina_id: Number(vinculoSelecionado.disciplina_id),
+            aulas_por_dia: quantidade,
+          }),
+        },
+      );
+
+      const dados = await lerResposta(resposta);
+
+      if (!resposta.ok) {
+        throw new Error(dados.erro || "Não foi possível salvar as aulas por dia.");
       }
 
-      return atualizados;
-    });
+      setVinculoSelecionado((atual) => ({
+        ...atual,
+        aulas_por_dia: quantidade,
+      }));
+
+      setVinculos((lista) =>
+        lista.map((vinculo) =>
+          Number(vinculo.turma_id) === Number(vinculoSelecionado.turma_id) &&
+            Number(vinculo.disciplina_id) === Number(vinculoSelecionado.disciplina_id)
+            ? { ...vinculo, aulas_por_dia: quantidade }
+            : vinculo,
+        ),
+      );
+
+      setFaltasPorAluno((atuais) =>
+        Object.fromEntries(
+          Object.entries(atuais).map(([id, faltas]) => [
+            id,
+            Math.min(Number(faltas) || 0, quantidade),
+          ]),
+        ),
+      );
+    } catch (erro) {
+      Alert.alert("Não foi possível salvar", erro.message);
+    }
   }
 
   function alternarMesCalendario(diferenca) {
@@ -356,20 +458,13 @@ export default function ProfessorHomeScreen() {
     setSeletorDataVisivel(false);
   }
 
-  function alternarFaltaNoHistorico(alunoId) {
-    setChamadaDetalhe((atual) => ({
-      ...atual,
-      alunos: atual.alunos.map((aluno) =>
-        Number(aluno.aluno_id) === Number(alunoId)
-          ? { ...aluno, presente: !aluno.presente }
-          : aluno,
-      ),
-    }));
-  }
 
   function cancelarEdicaoChamada() {
-    if (chamadaDetalhe?.chamada?.data_aula) {
-      setDataEditada(String(chamadaDetalhe.chamada.data_aula).slice(0, 10));
+    if (chamadaDetalheOriginal) {
+      setChamadaDetalhe(chamadaDetalheOriginal);
+      setDataEditada(
+        String(chamadaDetalheOriginal.chamada.data_aula).slice(0, 10),
+      );
     }
 
     setEditandoChamada(false);
@@ -378,7 +473,7 @@ export default function ProfessorHomeScreen() {
   function confirmarSalvarEdicao() {
     Alert.alert(
       "Salvar alterações?",
-      "A data e as presenças desta chamada serão atualizadas.",
+      "A data e as faltas desta chamada serão atualizadas.",
       [
         { text: "Cancelar", style: "cancel" },
         { text: "Salvar", onPress: salvarEdicaoChamada },
@@ -414,10 +509,10 @@ export default function ProfessorHomeScreen() {
     try {
       setCarregando(true);
 
-      const alunosAtualizados = (chamadaDetalhe.alunos || []).map((aluno) => ({
-        ...aluno,
-        presente: Boolean(aluno.presente),
-      }));
+      const alunosAtualizados = (chamadaDetalhe.alunos || []).map((aluno) => {
+        const faltas = Number(aluno.faltas) || 0;
+        return { ...aluno, faltas, presente: faltas === 0 };
+      });
 
       const chamadaId = chamadaDetalhe.chamada.chamada_id;
 
@@ -433,7 +528,7 @@ export default function ProfessorHomeScreen() {
             data_aula: dataEditada,
             alunos: alunosAtualizados.map((aluno) => ({
               aluno_id: Number(aluno.aluno_id),
-              presente: aluno.presente,
+              faltas: aluno.faltas,
             })),
           }),
         },
@@ -448,15 +543,21 @@ export default function ProfessorHomeScreen() {
       }
 
       const presentes = alunosAtualizados.filter(
-        (aluno) => aluno.presente,
+        (aluno) => aluno.faltas === 0
       ).length;
-      const faltas = alunosAtualizados.length - presentes;
+      const faltas = alunosAtualizados.reduce((total, aluno) => total + aluno.faltas, 0);
 
       setChamadaDetalhe((atual) => ({
         ...atual,
         chamada: { ...atual.chamada, data_aula: dataEditada },
         alunos: alunosAtualizados,
       }));
+
+      setChamadaDetalheOriginal({
+        ...chamadaDetalhe,
+        chamada: { ...chamadaDetalhe.chamada, data_aula: dataEditada },
+        alunos: alunosAtualizados,
+      });
 
       setChamadas((atuais) =>
         atuais.map((chamada) =>
@@ -481,7 +582,7 @@ export default function ProfessorHomeScreen() {
     setVinculoSelecionado(null);
     setAlunos([]);
     setFrequencia([]);
-    setFaltantes(new Set());
+    setFaltasPorAluno({});
     setChamadaDetalhe(null);
     setEditandoChamada(false);
     setTela("turmas");
@@ -502,15 +603,15 @@ export default function ProfessorHomeScreen() {
     try {
       setCarregando(true);
 
-      const corpo = {
-        turma_id: Number(vinculoSelecionado.turma_id),
-        disciplina_id: Number(vinculoSelecionado.disciplina_id),
-        data_aula: dataSelecionada,
-        alunos: alunos.map((aluno) => ({
-          aluno_id: Number(aluno.id),
-          presente: !faltantes.has(aluno.id),
-        })),
-      };
+    const corpo = {
+  turma_id: Number(vinculoSelecionado.turma_id),
+  disciplina_id: Number(vinculoSelecionado.disciplina_id),
+  data_aula: dataSelecionada,
+  alunos: alunos.map((aluno) => ({
+    aluno_id: Number(aluno.id),
+    faltas: Number(faltasPorAluno[String(aluno.id)] ?? 0),
+  })),
+};
 
       const resposta = await fetch(`${API_URL}/professores/chamadas`, {
         method: "POST",
@@ -582,6 +683,7 @@ export default function ProfessorHomeScreen() {
   }
 
   function iniciarCriacaoAvaliacao() {
+    setAvaliacaoEditandoId(null);
     setBimestreAvaliacao("1");
     setTituloAvaliacao("");
     setTipoAvaliacao("Prova");
@@ -590,14 +692,38 @@ export default function ProfessorHomeScreen() {
     setTela("avaliacoesCriar");
   }
 
-  async function criarAvaliacao() {
+  function iniciarEdicaoAvaliacao() {
+    const avaliacao = avaliacaoDetalhe?.avaliacao;
+
+    if (!avaliacao) {
+      Alert.alert("Erro", "Não foi possível identificar esta avaliação.");
+      return;
+    }
+
+    setAvaliacaoEditandoId(String(avaliacao.avaliacao_id));
+    setBimestreAvaliacao(String(avaliacao.bimestre || "1"));
+    setTituloAvaliacao(avaliacao.titulo || "");
+    setTipoAvaliacao(avaliacao.tipo || "Prova");
+    setDataAvaliacao(String(avaliacao.data_avaliacao).slice(0, 10));
+    setValorMaximoAvaliacao(String(avaliacao.valor_maximo));
+    setTela("avaliacoesCriar");
+  }
+
+
+  async function salvarAvaliacao() {
     const titulo = tituloAvaliacao.trim();
     const tipo = tipoAvaliacao.trim();
     const valorTexto = valorMaximoAvaliacao.trim().replace(",", ".");
     const partesData = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dataAvaliacao);
-
     const quantidadeLetras = titulo.match(/[A-Za-zÀ-ÿ]/g)?.length ?? 0;
     const nomeValido = /^[A-Za-zÀ-ÿ][A-Za-zÀ-ÿ\s\-.,:ºª]*$/.test(titulo);
+    const tiposPermitidos = [
+      "Prova",
+      "Trabalho",
+      "Atividade",
+      "Seminário",
+      "Outros",
+    ];
 
     if (quantidadeLetras < 3 || titulo.length > 120 || !nomeValido) {
       Alert.alert(
@@ -607,13 +733,13 @@ export default function ProfessorHomeScreen() {
       return;
     }
 
-    if (!tipo || tipo.length > 40) {
-      Alert.alert("Tipo inválido", "Informe o tipo com até 40 caracteres.");
+    if (!tiposPermitidos.includes(tipo)) {
+      Alert.alert("Tipo inválido", "Selecione uma opção para o tipo.");
       return;
     }
 
     if (!partesData) {
-      Alert.alert("Data inválida", "Use o formato AAAA-MM-DD.");
+      Alert.alert("Data inválida", "Escolha uma data válida.");
       return;
     }
 
@@ -627,7 +753,7 @@ export default function ProfessorHomeScreen() {
       dataVerificada.getMonth() !== mes - 1 ||
       dataVerificada.getDate() !== dia
     ) {
-      Alert.alert("Data inválida", "Informe uma data real no formato AAAA-MM-DD.");
+      Alert.alert("Data inválida", "Informe uma data real.");
       return;
     }
 
@@ -646,11 +772,16 @@ export default function ProfessorHomeScreen() {
       return;
     }
 
+    const editando = Boolean(avaliacaoEditandoId);
+    const url = editando
+      ? `${API_URL}/professores/avaliacoes/${encodeURIComponent(avaliacaoEditandoId)}`
+      : `${API_URL}/professores/avaliacoes`;
+
     try {
       setCarregando(true);
 
-      const resposta = await fetch(`${API_URL}/professores/avaliacoes`, {
-        method: "POST",
+      const resposta = await fetch(url, {
+        method: editando ? "PUT" : "POST",
         headers: {
           Authorization: `Bearer ${auth?.token}`,
           "Content-Type": "application/json",
@@ -669,13 +800,20 @@ export default function ProfessorHomeScreen() {
       const dados = await lerResposta(resposta);
 
       if (!resposta.ok) {
-        throw new Error(dados.erro || "Não foi possível criar a avaliação.");
+        throw new Error(dados.erro || "Não foi possível salvar a avaliação.");
       }
 
-      Alert.alert("Pronto", "A avaliação foi criada com sucesso.");
+      setAvaliacaoEditandoId(null);
       await abrirAvaliacoes();
+
+      Alert.alert(
+        "Pronto",
+        editando
+          ? "A avaliação foi atualizada."
+          : "A avaliação foi criada com sucesso.",
+      );
     } catch (erro) {
-      Alert.alert("Não foi possível criar a avaliação", erro.message);
+      Alert.alert("Não foi possível salvar a avaliação", erro.message);
     } finally {
       setCarregando(false);
     }
@@ -961,6 +1099,27 @@ export default function ProfessorHomeScreen() {
     (item) => item.situacao === "ABAIXO_DO_MINIMO",
   ).length;
 
+  const secoesAvaliacoes = [
+    ...[1, 2, 3, 4]
+      .map((numero) => ({
+        title: `${numero}º Bimestre`,
+        data: avaliacoes.filter(
+          (item) => Number(item.bimestre) === numero,
+        ),
+      }))
+      .filter((secao) => secao.data.length > 0),
+
+    ...(() => {
+      const semBimestre = avaliacoes.filter(
+        (item) => !Number(item.bimestre),
+      );
+
+      return semBimestre.length > 0
+        ? [{ title: "Bimestre não informado", data: semBimestre }]
+        : [];
+    })(),
+  ];
+
   if (carregando) {
     return (
       <View style={styles.centralizado}>
@@ -1033,6 +1192,14 @@ export default function ProfessorHomeScreen() {
           >
             <Text style={styles.textoBotaoRegistrar}>Salvar notas</Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.botaoRegistrar}
+            onPress={iniciarEdicaoAvaliacao}
+          >
+            <Text style={styles.textoBotaoRegistrar}>Editar avaliação</Text>
+          </TouchableOpacity>
+
           <TouchableOpacity
             style={styles.botaoApagarAvaliacao}
             onPress={confirmarExclusaoAvaliacao}
@@ -1059,7 +1226,9 @@ export default function ProfessorHomeScreen() {
             <Text style={styles.textoVoltar}>Voltar às avaliações</Text>
           </TouchableOpacity>
 
-          <Text style={styles.titulo}>Nova avaliação</Text>
+          <Text style={styles.titulo}>
+            {avaliacaoEditandoId ? "Editar avaliação" : "Nova avaliação"}
+          </Text>
           <Text style={styles.subtitulo}>
             {vinculoSelecionado?.ano}º Ano {vinculoSelecionado?.letra} —{" "}
             {vinculoSelecionado?.disciplina}
@@ -1158,9 +1327,11 @@ export default function ProfessorHomeScreen() {
 
           <TouchableOpacity
             style={styles.botaoRegistrar}
-            onPress={criarAvaliacao}
+            onPress={salvarAvaliacao}
           >
-            <Text style={styles.textoBotaoRegistrar}>Criar avaliação</Text>
+            <Text style={styles.textoBotaoRegistrar}>
+              {avaliacaoEditandoId ? "Salvar alterações" : "Criar avaliação"}
+            </Text>
           </TouchableOpacity>
         </ScrollView>
       ) : tela === "avaliacoes" && vinculoSelecionado ? (
@@ -1186,38 +1357,39 @@ export default function ProfessorHomeScreen() {
             <Text style={styles.textoBotaoRegistrar}>Criar avaliação</Text>
           </TouchableOpacity>
 
-          <FlatList
-            data={avaliacoes}
-            keyExtractor={(item) =>
-              String(item.avaliacao_id ?? item.id)
-            }
+          <SectionList
+            sections={secoesAvaliacoes}
+            keyExtractor={(item) => String(item.avaliacao_id ?? item.id)}
             contentContainerStyle={styles.lista}
+            stickySectionHeadersEnabled={false}
             ListEmptyComponent={
               <Text style={styles.vazio}>
                 Ainda não há avaliações para esta turma e disciplina.
               </Text>
             }
+            renderSectionHeader={({ section }) => (
+              <View style={styles.cabecalhoBimestre}>
+                <Text style={styles.textoCabecalhoBimestre}>
+                  {section.title}
+                </Text>
+              </View>
+            )}
             renderItem={({ item }) => (
               <TouchableOpacity
                 style={styles.cardAvaliacao}
-                onPress={() =>
-                  abrirDetalheAvaliacao(item.avaliacao_id ?? item.id)
-                }
+                onPress={() => abrirDetalheAvaliacao(item.avaliacao_id ?? item.id)}
                 activeOpacity={0.75}
               >
                 <View style={styles.infoNota}>
                   <Text style={styles.nome}>{item.titulo}</Text>
+
                   <Text style={styles.detalhe}>
                     {item.tipo} — {formatarData(item.data_avaliacao)}
                   </Text>
+
                   <Text style={styles.detalhe}>
                     Notas lançadas: {item.notas_lancadas ?? 0} de{" "}
                     {item.total_alunos ?? 0}
-                  </Text>
-                  <Text style={styles.detalhe}>
-                    {item.bimestre
-                      ? `${item.bimestre}º Bimestre`
-                      : "Bimestre não informado"}
                   </Text>
                 </View>
 
@@ -1247,6 +1419,10 @@ export default function ProfessorHomeScreen() {
 
           <Text style={styles.subtitulo}>
             Disciplina: {chamadaDetalhe.chamada.disciplina}
+          </Text>
+
+          <Text style={styles.subtitulo}>
+            Aulas no dia: {chamadaDetalhe.chamada.quantidade_aulas}
           </Text>
 
           {editandoChamada ? (
@@ -1302,33 +1478,53 @@ export default function ProfessorHomeScreen() {
                 Não há alunos nesta chamada.
               </Text>
             }
-            renderItem={({ item }) => (
-              <TouchableOpacity
-                disabled={!editandoChamada}
-                activeOpacity={0.75}
-                onPress={() => alternarFaltaNoHistorico(item.aluno_id)}
-                style={[
-                  styles.cardAluno,
-                  !item.presente && styles.cardFalta,
-                ]}
-              >
-                <View style={styles.info}>
-                  <Text style={styles.nome}>{item.nome_completo}</Text>
-                  <Text style={styles.detalhe}>
-                    Matrícula: {item.matricula}
-                  </Text>
-                </View>
+            renderItem={({ item }) => {
+              const faltas = Number(item.faltas) || 0;
+              const maximo = Number(chamadaDetalhe.chamada.quantidade_aulas) || 1;
 
-                <Text
-                  style={[
-                    styles.status,
-                    !item.presente && styles.statusFalta,
-                  ]}
-                >
-                  {item.presente ? "PRESENTE" : "FALTOU"}
-                </Text>
-              </TouchableOpacity>
-            )}
+              return (
+                <View style={[styles.cardAluno, faltas > 0 && styles.cardFalta]}>
+                  <View style={styles.info}>
+                    <Text style={styles.nome}>{item.nome_completo}</Text>
+                    <Text style={styles.detalhe}>Matrícula: {item.matricula}</Text>
+                  </View>
+
+                  {editandoChamada ? (
+                    <View style={styles.controleFaltas}>
+                      <TouchableOpacity
+                        style={[styles.botaoFalta, faltas === 0 && styles.botaoFaltaDesativado]}
+                        onPress={() => alterarFaltasNoHistorico(item.aluno_id, -1)}
+                        disabled={faltas === 0}
+                      >
+                        <Text style={styles.textoBotaoFalta}>−</Text>
+                      </TouchableOpacity>
+
+                      <Text style={[styles.valorFaltas, faltas > 0 && styles.statusFalta]}>
+                        {faltas}
+                      </Text>
+
+                      <TouchableOpacity
+                        style={[
+                          styles.botaoFalta,
+                          faltas >= maximo && styles.botaoFaltaDesativado,
+                        ]}
+                        onPress={() => alterarFaltasNoHistorico(item.aluno_id, 1)}
+                        disabled={faltas >= maximo}
+                      >
+                        <Text style={styles.textoBotaoFalta}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+
+                  ) : (
+                    <Text style={[styles.status, faltas > 0 && styles.statusFalta]}>
+                      {faltas === 0
+                        ? "PRESENTE"
+                        : `${faltas} FALTA${faltas > 1 ? "S" : ""}`}
+                    </Text>
+                  )}
+                </View>
+              );
+            }}
           />
         </>
       ) : tela === "frequencia" && vinculoSelecionado ? (
@@ -1593,8 +1789,42 @@ export default function ProfessorHomeScreen() {
             contentContainerStyle={styles.lista}
             ListHeaderComponent={
               <View>
+                <Text style={styles.rotuloCampo}>Aulas por dia nesta turma</Text>
+
+                <View style={{ flexDirection: "row", gap: 8, marginBottom: 12 }}>
+                  {[1, 2, 3, 4, 5, 6].map((numero) => {
+                    const selecionado = aulasDoDia() === numero;
+
+                    return (
+                      <TouchableOpacity
+                        key={numero}
+                        onPress={() => salvarAulasPorDia(numero)}
+                        activeOpacity={0.75}
+                        style={{
+                          flex: 1,
+                          paddingVertical: 10,
+                          borderRadius: 10,
+                          alignItems: "center",
+                          borderWidth: 1,
+                          borderColor: colors.primary,
+                          backgroundColor: selecionado ? colors.primary : "#FFFFFF",
+                        }}
+                      >
+                        <Text
+                          style={{
+                            color: selecionado ? "#FFFFFF" : colors.primary,
+                            fontWeight: "bold",
+                          }}
+                        >
+                          {numero}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
                 <Text style={styles.instrucao}>
-                  Todos começam como presentes. Toque nos alunos que faltaram.
+                  Marque de 0 a {aulasDoDia()} faltas por aluno usando − e +.
                 </Text>
 
                 <TouchableOpacity
@@ -1650,25 +1880,41 @@ export default function ProfessorHomeScreen() {
               </Text>
             }
             renderItem={({ item }) => {
-              const faltou = faltantes.has(item.id);
+              const faltas = Number(faltasPorAluno[String(item.id)] ?? 0);
+              const maximo = aulasDoDia();
 
               return (
-                <TouchableOpacity
-                  style={[styles.cardAluno, faltou && styles.cardFalta]}
-                  onPress={() => alternarFalta(item.id)}
-                  activeOpacity={0.75}
-                >
+                <View style={[styles.cardAluno, faltas > 0 && styles.cardFalta]}>
                   <View style={styles.info}>
                     <Text style={styles.nome}>{item.nome_completo}</Text>
-                    <Text style={styles.detalhe}>
-                      Matrícula: {item.matricula}
-                    </Text>
+                    <Text style={styles.detalhe}>Matrícula: {item.matricula}</Text>
                   </View>
 
-                  <Text style={[styles.status, faltou && styles.statusFalta]}>
-                    {faltou ? "FALTOU" : "PRESENTE"}
-                  </Text>
-                </TouchableOpacity>
+                  <View style={styles.controleFaltas}>
+                    <TouchableOpacity
+                      style={[styles.botaoFalta, faltas === 0 && styles.botaoFaltaDesativado]}
+                      onPress={() => alterarFaltas(item.id, -1)}
+                      disabled={faltas === 0}
+                    >
+                      <Text style={styles.textoBotaoFalta}>−</Text>
+                    </TouchableOpacity>
+
+                    <Text style={[styles.valorFaltas, faltas > 0 && styles.statusFalta]}>
+                      {faltas}
+                    </Text>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.botaoFalta,
+                        faltas >= maximo && styles.botaoFaltaDesativado,
+                      ]}
+                      onPress={() => alterarFaltas(item.id, 1)}
+                      disabled={faltas >= maximo}
+                    >
+                      <Text style={styles.textoBotaoFalta}>+</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
               );
             }}
             ListFooterComponent={
@@ -2219,6 +2465,36 @@ const styles = StyleSheet.create({
   marcadorSelecionado: {
     backgroundColor: "#FFFFFF",
   },
+
+  controleFaltas: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  botaoFalta: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  botaoFaltaDesativado: {
+    opacity: 0.3,
+  },
+  textoBotaoFalta: {
+    color: "#FFFFFF",
+    fontSize: 20,
+    fontWeight: "bold",
+    lineHeight: 22,
+  },
+  valorFaltas: {
+    minWidth: 22,
+    textAlign: "center",
+    fontSize: 18,
+    fontWeight: "bold",
+    color: "#238636",
+  },
   campoData: {
     backgroundColor: colors.card || "#FFFFFF",
     borderWidth: 1,
@@ -2343,4 +2619,18 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     fontSize: 15,
   },
+    cabecalhoBimestre: {
+    backgroundColor: "#E8F0FA",
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    marginTop: 8,
+    marginBottom: 10,
+  },
+  textoCabecalhoBimestre: {
+    color: colors.primary,
+    fontWeight: "bold",
+    fontSize: 15,
+  },
+
 });
