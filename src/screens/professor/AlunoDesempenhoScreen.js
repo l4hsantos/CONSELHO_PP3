@@ -1,11 +1,20 @@
 import React, { useCallback, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity, StyleSheet, ActivityIndicator, } from "react-native";
+import {View,Text,ScrollView,TouchableOpacity,StyleSheet,ActivityIndicator,} from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useFocusEffect, useNavigation, useRoute } from "@react-navigation/native";
+import {
+  useFocusEffect,
+  useNavigation,
+  useRoute,
+} from "@react-navigation/native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { colors } from "../../theme/colors";
 import { API_URL } from "../../config/api";
 import { useAuth } from "../../context/AuthContext";
+
+function corDaMedia(media) {
+  if (media == null) return "#6B7280";
+  return Number(media) < 6 ? "#D9534F" : "#238636";
+}
 
 export default function AlunoDesempenhoScreen() {
   const navigation = useNavigation();
@@ -14,6 +23,7 @@ export default function AlunoDesempenhoScreen() {
   const insets = useSafeAreaInsets();
 
   const { alunoId, turmaId, disciplinaId } = route.params || {};
+  const ehAluno = auth?.perfil === "aluno";
 
   const [dados, setDados] = useState(null);
   const [carregando, setCarregando] = useState(true);
@@ -24,15 +34,22 @@ export default function AlunoDesempenhoScreen() {
       setCarregando(true);
       setErro("");
 
-      const resposta = await fetch(
-        `${API_URL}/professores/alunos/${encodeURIComponent(alunoId)}/desempenho?turma_id=${encodeURIComponent(turmaId)}&disciplina_id=${encodeURIComponent(disciplinaId)}`,
-        {
-          headers: {
-            Authorization: `Bearer ${auth?.token}`,
-            "Content-Type": "application/json",
-          },
+      const urlDesempenho = ehAluno
+        ? `${API_URL}/alunos/minhas-disciplinas/${encodeURIComponent(
+            disciplinaId,
+          )}/desempenho`
+        : `${API_URL}/professores/alunos/${encodeURIComponent(
+            alunoId,
+          )}/desempenho?turma_id=${encodeURIComponent(
+            turmaId,
+          )}&disciplina_id=${encodeURIComponent(disciplinaId)}`;
+
+      const resposta = await fetch(urlDesempenho, {
+        headers: {
+          Authorization: `Bearer ${auth?.token}`,
+          "Content-Type": "application/json",
         },
-      );
+      });
 
       const texto = await resposta.text();
       let json = {};
@@ -51,11 +68,17 @@ export default function AlunoDesempenhoScreen() {
 
       setDados(json);
     } catch (e) {
-      setErro(e.message);
+      setErro(e.message || "Não foi possível carregar o desempenho.");
     } finally {
       setCarregando(false);
     }
-  }, [alunoId, turmaId, disciplinaId, auth?.token]);
+  }, [
+    ehAluno,
+    alunoId,
+    turmaId,
+    disciplinaId,
+    auth?.token,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -94,17 +117,35 @@ export default function AlunoDesempenhoScreen() {
     );
   }
 
-  const { aluno, bimestres = [], frequencia } = dados;
-  const abaixo = frequencia.situacao === "ABAIXO_DO_MINIMO";
+  const { aluno, disciplina, bimestres = [], frequencia } = dados;
+  const abaixo = frequencia?.situacao === "ABAIXO_DO_MINIMO";
 
   let textoSituacao = "Dentro do mínimo";
-  if (frequencia.situacao === "SEM_REGISTROS") textoSituacao = "Sem aulas registradas";
-  else if (abaixo) textoSituacao = "Abaixo do mínimo de 75%";
+  if (frequencia?.situacao === "SEM_REGISTROS") {
+    textoSituacao = "Sem aulas registradas";
+  } else if (abaixo) {
+    textoSituacao = "Abaixo do mínimo de 75%";
+  }
+
+  const titulo = ehAluno
+    ? disciplina?.nome || "Desempenho da disciplina"
+    : aluno?.nome_completo || "Desempenho do aluno";
+
+  const subtitulo = ehAluno
+    ? disciplina
+      ? `${disciplina.turma_ano}º Ano ${disciplina.turma_letra}`
+      : ""
+    : aluno?.matricula
+      ? `Matrícula: ${aluno.matricula}`
+      : "";
 
   return (
     <ScrollView
       style={styles.container}
-      contentContainerStyle={[styles.conteudo, { paddingTop: insets.top + 16 }]}
+      contentContainerStyle={[
+        styles.conteudo,
+        { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 40 },
+      ]}
     >
       <TouchableOpacity
         style={styles.botaoVoltar}
@@ -117,22 +158,30 @@ export default function AlunoDesempenhoScreen() {
 
       <View style={styles.cabecalho}>
         <View style={styles.avatar}>
-          <Ionicons name="person" size={34} color={colors.primary} />
+          <Ionicons
+            name={ehAluno ? "book-outline" : "person"}
+            size={34}
+            color={colors.primary}
+          />
         </View>
-        <Text style={styles.titulo}>{aluno.nome_completo}</Text>
-        <Text style={styles.subtitulo}>Matrícula: {aluno.matricula}</Text>
+
+        <Text style={styles.titulo}>{titulo}</Text>
+
+        {subtitulo ? <Text style={styles.subtitulo}>{subtitulo}</Text> : null}
       </View>
 
       <View style={[styles.card, abaixo && styles.cardAlerta]}>
         <Text style={styles.nomeCard}>Frequência</Text>
 
         <Text style={[styles.destaque, abaixo && styles.destaqueAlerta]}>
-          {frequencia.percentual == null ? "—" : `${frequencia.percentual}%`}
+          {frequencia?.percentual == null
+            ? "—"
+            : `${frequencia.percentual}%`}
         </Text>
 
         <Text style={styles.detalhe}>
-          Aulas: {frequencia.total_aulas} | Presenças: {frequencia.presencas} |
-          {" "}Faltas: {frequencia.faltas}
+          Aulas: {frequencia?.total_aulas ?? 0} | Presenças:{" "}
+          {frequencia?.presencas ?? 0} | Faltas: {frequencia?.faltas ?? 0}
         </Text>
 
         <Text style={[styles.situacao, abaixo && styles.destaqueAlerta]}>
@@ -155,8 +204,17 @@ export default function AlunoDesempenhoScreen() {
                   ? "Bimestre não informado"
                   : `${bimestre.bimestre}º Bimestre`}
               </Text>
-              <Text style={styles.media}>
-                Média: {bimestre.media == null ? "—" : bimestre.media}
+
+              <Text
+                style={[
+                  styles.media,
+                  { color: corDaMedia(bimestre.media) },
+                ]}
+              >
+                Média:{" "}
+                {bimestre.media == null
+                  ? "—"
+                  : Number(bimestre.media).toFixed(1)}
               </Text>
             </View>
 
@@ -166,7 +224,9 @@ export default function AlunoDesempenhoScreen() {
                 style={styles.itemAvaliacao}
               >
                 <View style={styles.infoAvaliacao}>
-                  <Text style={styles.tituloAvaliacao}>{avaliacao.titulo}</Text>
+                  <Text style={styles.tituloAvaliacao}>
+                    {avaliacao.titulo}
+                  </Text>
                   <Text style={styles.detalhe}>{avaliacao.tipo}</Text>
                 </View>
 
@@ -191,7 +251,6 @@ const styles = StyleSheet.create({
   },
   conteudo: {
     padding: 20,
-    paddingBottom: 40,
   },
   centralizado: {
     flex: 1,
@@ -313,7 +372,6 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   media: {
-    color: colors.primary,
     fontWeight: "bold",
     fontSize: 16,
   },

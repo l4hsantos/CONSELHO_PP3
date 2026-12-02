@@ -40,6 +40,7 @@ export default function ProfessorHomeScreen() {
   const [bimestreAvaliacao, setBimestreAvaliacao] = useState("1");
   const [dataAvaliacao, setDataAvaliacao] = useState(() => dataDeHoje());
   const [valorMaximoAvaliacao, setValorMaximoAvaliacao] = useState("10");
+  const [disciplinaFechada, setDisciplinaFechada] = useState(false);
 
   useEffect(() => {
     const cancelarInscricao = navigation.addListener("tabPress", () => {
@@ -166,10 +167,107 @@ export default function ProfessorHomeScreen() {
       setFaltasPorAluno(
         Object.fromEntries(listaAlunos.map((aluno) => [String(aluno.id), 0])),
       );
+      await carregarFechamento(vinculo);
     } catch (erro) {
       Alert.alert("Erro", erro.message);
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function carregarFechamento(vinculo) {
+    try {
+      const resposta = await fetch(
+        `${API_URL}/professores/fechamento?turma_id=${vinculo.turma_id}&disciplina_id=${vinculo.disciplina_id}`,
+        { headers: { Authorization: `Bearer ${auth?.token}` } },
+      );
+      const dados = await lerResposta(resposta);
+      setDisciplinaFechada(Boolean(dados.fechado));
+    } catch {
+      setDisciplinaFechada(false);
+    }
+  }
+
+  function confirmarAlterarFechamento() {
+    const fechar = !disciplinaFechada;
+
+    Alert.alert(
+      fechar ? "Fechar disciplina?" : "Reabrir disciplina?",
+      fechar
+        ? "Os alunos reprovados por nota ou frequência poderão solicitar conselho de classe."
+        : "Os alunos deixarão de poder solicitar conselho nesta disciplina.",
+      [
+        { text: "Cancelar", style: "cancel" },
+        { text: fechar ? "Fechar" : "Reabrir", onPress: () => alterarFechamento(fechar) },
+      ],
+    );
+  }  async function confirmarAlterarFechamento() {
+    const fechar = !disciplinaFechada;
+    let aviso = "";
+
+    if (fechar) {
+      try {
+        const resposta = await fetch(
+          `${API_URL}/professores/fechamento/pendencias?turma_id=${vinculoSelecionado.turma_id}&disciplina_id=${vinculoSelecionado.disciplina_id}`,
+          { headers: { Authorization: `Bearer ${auth?.token}` } },
+        );
+        const p = await lerResposta(resposta);
+
+        if (resposta.ok) {
+          if (p.total_avaliacoes === 0) {
+            aviso = "Não há nenhuma avaliação cadastrada nesta disciplina.\n\n";
+          } else if (p.notas_pendentes > 0) {
+            aviso = `Há ${p.notas_pendentes} nota(s) sem lançar em ${p.avaliacoes_pendentes} avaliação(ões).\n\n`;
+          }
+        }
+      } catch {
+        aviso = "";
+      }
+    }
+
+    Alert.alert(
+      fechar ? "Fechar disciplina?" : "Reabrir disciplina?",
+      fechar
+        ? `${aviso}Depois de fechar, chamadas, avaliações e notas ficam bloqueadas, e os alunos reprovados poderão solicitar conselho de classe.`
+        : "Os alunos deixarão de poder solicitar conselho nesta disciplina.",
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: fechar ? (aviso ? "Fechar mesmo assim" : "Fechar") : "Reabrir",
+          onPress: () => alterarFechamento(fechar),
+        },
+      ],
+    );
+  }
+
+  async function alterarFechamento(fechar) {
+    try {
+      const resposta = fechar
+        ? await fetch(`${API_URL}/professores/fechamento`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${auth?.token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            turma_id: Number(vinculoSelecionado.turma_id),
+            disciplina_id: Number(vinculoSelecionado.disciplina_id),
+          }),
+        })
+        : await fetch(
+          `${API_URL}/professores/fechamento?turma_id=${vinculoSelecionado.turma_id}&disciplina_id=${vinculoSelecionado.disciplina_id}`,
+          { method: "DELETE", headers: { Authorization: `Bearer ${auth?.token}` } },
+        );
+
+      const dados = await lerResposta(resposta);
+
+      if (!resposta.ok) {
+        throw new Error(dados.erro || "Não foi possível alterar o fechamento.");
+      }
+
+      setDisciplinaFechada(fechar);
+    } catch (erro) {
+      Alert.alert("Não foi possível alterar", erro.message);
     }
   }
 
@@ -450,6 +548,10 @@ export default function ProfessorHomeScreen() {
 
     const dataISO = `${ano}-${mes}-${diaFormatado}`;
 
+    if (modoSeletor === "chamada" && dataISO > dataDeHoje()) {
+      Alert.alert("Data futura", "A chamada só pode ser registrada para hoje ou dias passados.");
+      return;
+    }
     if (modoSeletor === "avaliacao") {
       setDataAvaliacao(dataISO);
     } else {
@@ -503,6 +605,11 @@ export default function ProfessorHomeScreen() {
         "Data inválida",
         "Informe uma data real no formato AAAA-MM-DD.",
       );
+      return;
+    }
+
+    if (dataEditada > dataDeHoje()) {
+      Alert.alert("Data futura", "A chamada só pode ser salva para hoje ou dias passados.");
       return;
     }
 
@@ -603,15 +710,15 @@ export default function ProfessorHomeScreen() {
     try {
       setCarregando(true);
 
-    const corpo = {
-  turma_id: Number(vinculoSelecionado.turma_id),
-  disciplina_id: Number(vinculoSelecionado.disciplina_id),
-  data_aula: dataSelecionada,
-  alunos: alunos.map((aluno) => ({
-    aluno_id: Number(aluno.id),
-    faltas: Number(faltasPorAluno[String(aluno.id)] ?? 0),
-  })),
-};
+      const corpo = {
+        turma_id: Number(vinculoSelecionado.turma_id),
+        disciplina_id: Number(vinculoSelecionado.disciplina_id),
+        data_aula: dataSelecionada,
+        alunos: alunos.map((aluno) => ({
+          aluno_id: Number(aluno.id),
+          faltas: Number(faltasPorAluno[String(aluno.id)] ?? 0),
+        })),
+      };
 
       const resposta = await fetch(`${API_URL}/professores/chamadas`, {
         method: "POST",
@@ -1857,6 +1964,29 @@ export default function ProfessorHomeScreen() {
                   </Text>
                 </TouchableOpacity>
 
+                                <TouchableOpacity
+                  style={[
+                    styles.botaoAvaliacoes,
+                    disciplinaFechada && styles.botaoFechadaAtivo,
+                  ]}
+                  onPress={confirmarAlterarFechamento}
+                  activeOpacity={0.75}
+                >
+                  <Ionicons
+                    name={disciplinaFechada ? "lock-closed" : "lock-open-outline"}
+                    size={20}
+                    color={disciplinaFechada ? "#D9534F" : colors.primary}
+                  />
+                  <Text
+                    style={[
+                      styles.textoBotaoAvaliacoes,
+                      disciplinaFechada && { color: "#D9534F" },
+                    ]}
+                  >
+                    {disciplinaFechada ? "Disciplina fechada (reabrir)" : "Fechar disciplina"}
+                  </Text>
+                </TouchableOpacity>
+
                 <TouchableOpacity
                   style={styles.botaoEscolherData}
                   onPress={abrirCalendarioChamada}
@@ -2090,13 +2220,16 @@ export default function ProfessorHomeScreen() {
                   "0",
                 );
                 const dataISO = `${ano}-${mes}-${diaFormatado}`;
+                const diaFuturo = modoSeletor === "chamada" && dataISO > dataDeHoje();
                 const selecionado = dataISO === (modoSeletor === "avaliacao" ? dataAvaliacao : dataSelecionada);
                 return (
                   <TouchableOpacity
                     key={`modal-${dataISO}`}
+                    disabled={diaFuturo}
                     style={[
                       styles.celulaDiaCompacta,
                       selecionado && styles.diaSelecionado,
+                      diaFuturo && styles.diaDesabilitado,
                     ]}
                     onPress={() => selecionarDataChamada(dia)}
                   >
@@ -2104,6 +2237,7 @@ export default function ProfessorHomeScreen() {
                       style={[
                         styles.textoDia,
                         selecionado && styles.textoDiaSelecionado,
+                        diaFuturo && styles.textoDiaDesabilitado,
                       ]}
                     >
                       {dia}
@@ -2619,7 +2753,7 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     fontSize: 15,
   },
-    cabecalhoBimestre: {
+  cabecalhoBimestre: {
     backgroundColor: "#E8F0FA",
     paddingVertical: 8,
     paddingHorizontal: 12,
@@ -2632,5 +2766,14 @@ const styles = StyleSheet.create({
     fontWeight: "bold",
     fontSize: 15,
   },
-
+  diaDesabilitado: {
+    opacity: 0.35,
+  },
+  textoDiaDesabilitado: {
+    color: "#9CA3AF",
+  },
+    botaoFechadaAtivo: {
+    borderWidth: 1,
+    borderColor: "#D9534F",
+  },
 });

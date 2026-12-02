@@ -5,6 +5,7 @@ import { colors } from '../theme/colors';
 import CoordenadorHomeScreen from '../screens/coordenador/CoordenadorHomeScreen';
 import CoordenadorProfessoresScreen from '../screens/coordenador/CoordenadorProfessoresScreen';
 import CoordenadorAlunosScreen from '../screens/coordenador/CoordenadorAlunosScreen';
+import CoordenadorConselhosScreen from '../screens/coordenador/CoordenadorConselhosScreen';
 import CoordenadorPerfilScreen from '../screens/coordenador/CoordenadorPerfilScreen';
 
 const Tab = createBottomTabNavigator();
@@ -13,6 +14,7 @@ const ICONES = {
   Início: 'home-outline',
   Professores: 'people-outline',
   Alunos: 'school-outline',
+  Conselhos: 'chatbubbles-outline',
   Perfil: 'person-circle-outline',
 };
 
@@ -32,6 +34,7 @@ export default function CoordenadorTabs() {
       <Tab.Screen name="Início" component={CoordenadorHomeScreen} />
       <Tab.Screen name="Professores" component={CoordenadorProfessoresScreen} />
       <Tab.Screen name="Alunos" component={CoordenadorAlunosScreen} />
+      <Tab.Screen name="Conselhos" component={CoordenadorConselhosScreen} />
       <Tab.Screen name="Perfil" component={CoordenadorPerfilScreen} />
     </Tab.Navigator>
   );
